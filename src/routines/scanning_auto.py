@@ -21,16 +21,20 @@ from instruments.m2p5943_daq import SpectrumDAQ
 # =============================================================================
 # --- Data Saving -------------------------------------------------------------
 SAVE_DATA = True
-# Options: later will ad 'semi_raw' (the averaged blocks), 'avg' (the single overall average)
-SAVE_FORMATS = ['semi_raw']
+# Options: 'raw', 'semi_raw', 'avg'. The script will allocate and save ONLY what is in this list.
+SAVE_FORMATS = ['semi_raw', 'avg']
 FILE_PREFIX = "data_spm"
 SAVE_DIR = r"C:\LIPA_Project\LIPA_Data"  # Directory to save the HDF5 files. Ensure this exists or change to a valid path.
 
+# --- Laser & Sample Metadata (MTD) -------------------------------------------
+LASER_WAVEFORM = 19
+LASER_PRF_HZ = 10000             # 10 kHz
+LASER_ENERGY_MJ = 0.28
+SAMPLE_MATERIAL = "Aluminum"
 # --- Cards -------------------------------------------------------------------
 AWG_DEVICE = '/dev/spcm0'               # card that generates the trigger pulse and the pulse train
 DAQ_DEVICE = '/dev/spcm1'               # card that records the data
 STAGE_SERIAL = "27266437"               # stage serial number for the scanning
-
 
 # --- Scanning ---
 SCAN_POSITIONS_MM = np.arange(0.0, 12.0, 0.2)  # Positions to sweep
@@ -302,6 +306,7 @@ def main():
                 h5f.attrs["averages_per_position"] = NUMBER_OF_ASCANS
                 h5f.attrs["semi_raw_blocks"] = num_semi_raw
                 h5f.attrs["averaging_block_size"] = AVERAGING_BLOCK_SIZE
+                #h5f.attrs["scan_positions_mm"] = SCAN_POSITIONS_MM.tolist()
                 
                 # Shared time axis dataset
                 h5f.create_dataset("time_axis_s", data=time_us / 1e6)
