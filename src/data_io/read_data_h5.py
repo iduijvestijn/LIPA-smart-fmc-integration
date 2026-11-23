@@ -8,8 +8,8 @@ def load_lipa_data(filepath):
     
     with h5py.File(filepath, "r") as h5f:
         # 1. Pull Metadata (MTD) instantly
-        #data["material"] = h5f["MTD"].attrs["sample_material"]
-        #data["laser_energy"] = h5f["MTD"].attrs["laser_energy_mj"]
+        data["material"] = h5f["MTD"].attrs["sample_material"]
+        data["laser_energy"] = h5f["MTD"].attrs["laser_energy_mj"]
         
         # 2. Pull Sequence Parameters (SPM) directly as arrays
         data["positions"] = h5f["SPM/scan_positions_mm"][:]
@@ -33,10 +33,11 @@ def load_lipa_data(filepath):
 # --- Example Usage ---
 if __name__ == "__main__":
     # Load the data
-    dataset = load_lipa_data(r"data_spm_20261112_142402_LIPAIO.h5")
-    
+    path_to_h5_file = r"C:\LIPA_Project\LIPA_Data\Results_preliminary\20261123\data_spm_20261123_120654.h5"  # Update with the correct path to your HDF5 file
+    dataset = load_lipa_data(path_to_h5_file)
+
     # Plot the first averaged A-scan
-    plt.plot(dataset["time_us"], dataset["semi_raw"][0, :])
+    plt.plot(dataset["time_us"], dataset["avg"][0, :])
     plt.title(f"A-Scan at {dataset['positions'][0]} mm ({dataset['material']})")
     plt.xlabel("Time (µs)")
     plt.ylabel("Voltage (V)")

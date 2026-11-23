@@ -38,7 +38,7 @@ DAQ_DEVICE = '/dev/spcm1'               # card that records the data
 STAGE_SERIAL = "27266437"               # stage serial number for the scanning
 
 # --- Scanning ---
-SCAN_POSITIONS_MM = np.arange(0.0, 12.0, 0.2)  # Positions to sweep
+SCAN_POSITIONS_MM = np.arange(6, 12.0, 0.2)  # Positions to sweep
 SETTLING_TIME_S = 0.1  # Time to wait after moving the stage before triggering data acquisition
 
 # --- AWG general -------------------------------------------------------------
