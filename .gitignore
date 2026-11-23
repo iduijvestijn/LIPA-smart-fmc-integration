@@ -5,3 +5,9 @@ __pycache__/
 *.pyc
 *.pyo
 src/lipa_project.egg-info/
+.idea/inspectionProfiles/Project_Default.xml
+.gitignore
+.idea/inspectionProfiles/profiles_settings.xml
+.idea/LIPA-smart-fmc-integration.iml
+.idea/vcs.xml
+.idea/modules.xml
