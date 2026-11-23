@@ -55,7 +55,7 @@ class KDC101:
 
     def move_abs(self, position_mm):
         """Moves the stage to an absolute position in mm."""
-        print(f"Moving to {position_mm} mm...")
+        print(f"Moving to {position_mm:.03} mm...")
         target_decimal = Decimal(float(position_mm))
         self.device.MoveTo(target_decimal, 10000)
         time.sleep(0.2)

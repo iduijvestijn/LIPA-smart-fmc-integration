@@ -13,7 +13,7 @@ def main():
         
         # 1. Execute First Sweep (Default velocity, 1.0 mm intervals)
         print("Starting first sweep...")
-        sweep_1_positions = np.arange(0, 10.0, 2.0) 
+        sweep_1_positions = np.arange(6, 10.0, 1.0)
         for pos in sweep_1_positions:
             stage.move_abs(pos)
             # Insert your M2p.6576 AWG and M2p.5943 Digitizer trigger logic here
@@ -23,16 +23,7 @@ def main():
         print("Returning to home...")
         stage.home()
         
-        # # 3. Execute Second Sweep (Different velocity, 0.25 mm intervals)
-        # print("Adjusting kinematics for high-resolution sweep...")
-        # stage.set_velocity(max_velocity=1.5, acceleration=1.0) 
-        
-        # sweep_2_positions = np.arange(0, 1, 0.25)
-        # for pos in sweep_2_positions:
-        #     stage.move_abs(pos)
-        #     # Insert data acquisition trigger logic here
-        #     time.sleep(0.5)
-            
+  
         # 4. Final Home
         print("Sequence complete. Returning to home...")
         stage.home()
