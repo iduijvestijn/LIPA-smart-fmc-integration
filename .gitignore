@@ -1,13 +1,26 @@
+# Python environments & bytecode
 .venv/
+venv/
 pyvenv.cfg
-.vscode/settings.json
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+*$py.class
+
+# Packaging / build artifacts
+build/
+dist/
+*.egg-info/
 src/lipa_project.egg-info/
-.idea/inspectionProfiles/Project_Default.xml
-.gitignore
-.idea/inspectionProfiles/profiles_settings.xml
-.idea/LIPA-smart-fmc-integration.iml
-.idea/vcs.xml
-.idea/modules.xml
+
+# IDE & editor settings
+.vscode/
+.idea/
+
+# Measurement data & binary exports (store under AA THESIS/data/, never in Git)
+data_lipa/
+*.h5
+*.hdf5
+*.mat
+*.tdms
+*.npz
+*.npy
