@@ -90,6 +90,11 @@ Establishes the long-term research convention for this repository and future FMC
 3. **Immutable Raw Data & Separate Derived CSPM Files:**
    * Raw acquisition files produced by `scanning_auto3.py` are **never modified** after acquisition.
    * `src/data_io/cpsm_conversion.py` opens the raw file read-only (`'r'`), computes absolute positions from the SAW arrival, and writes a new derived file (`<stem>_cspm.h5`) containing `CSPM/absolute_positions` while omitting the redundant raw `SPM/scan_positions` and recording `source_raw_file` in `MTD` for provenance.
+4. **Manual & CSV Batch Execution (`src/data_io/load_csv.py`):**
+   * `scanning_auto3.py` exposes `RUN_MODE` (`"manual"` or `"csv"`) and `PLOT_MODE` (`"live"`, `"full"`, or `"none"`) at the top of the script.
+   * Each CSV row represents one **Measurement** (producing 1 immutable `.h5` file) containing 1 or more **Sequences** (`(tx_pos, rx_pos)` pairs).
+   * Human-facing CSV headers use lab-friendly unit suffixes (`_mm`, `_us`, `_MHz`, `_kHz`, `_mJ`)—see `src/routines/measurement_plan_template.csv`—and are converted immediately into base SI inside `load_measurement_csv()` with upfront validation before connecting to hardware.
+   * Position cells follow `np.arange(start, stop, step)` via `start/stop/step` (e.g., `6/12/0.2`), single point (`8` or `0/0/0`), or pipe-separated sparse lists (`6.0|6.4|7.2|11.6`) for Smart FMC.
 
 #### v3.0 Raw Acquisition File (`scanning_auto3.py`)
 ```text
