@@ -1,0 +1,11 @@
+# LIPA v3.0 Measurement Plan Template (delimiter: ';' for European Excel compatibility)
+# - Lab units in headers (_mm, _us, _MHz, _kHz, _mJ) are converted to base SI on load.
+# - Position syntax follows np.arange(start, stop, step):
+#     * Uniform sweep:   6/12/0.2       -> np.arange(6.0, 12.0, 0.2) mm
+#     * Single point:    8  or  0/0/0   -> [8.0] mm  or  [0.0] mm
+#     * Sparse list:     6|6.4|7.2|11.6 -> explicit positions (Smart FMC)
+measurement;sample_material;PRE_TRIGGER_DURATION_us;POST_TRIGGER_DURATION_us;DAQ_SAMPLE_RATE_MHz;NUMBER_OF_ASCANS;AVERAGING_BLOCK_SIZE;TRAIN_PATTERN;TRAIN_PERIOD_us;RX_POSITIONS_mm;TX_POSITIONS_mm;FILE_POSTFIX
+1;Aluminum;2;58;80;24576;2048;1;10;6/12/0.2;0;bscan_6_12mm
+2;Aluminum;2;58;80;24576;2048;1;10;8;0;ascan_8mm
+3;Steel;1;200;80;4096;32;0/0/0/1/0/0/1/1/0/1/0/1/1/1/1;6.7;8;0;Hadamard_N15_001
+4;Steel;2;58;80;24576;2048;1;10;6.0|6.4|7.2|8.8|10.0|11.6;0;sparse_bscan
