@@ -66,7 +66,6 @@ class HardwareDefaults:
     laser_prf: float = 10000.0          # Hz
     laser_energy: float = 0.28e-3       # J
     save_data: bool = True
-    save_formats: tuple[str, ...] = ("semi_raw", "avg")
     file_prefix: str = "data_spm"
     save_dir: str = r"C:\LIPA_Project\LIPA_Data"
 
@@ -97,7 +96,6 @@ class MeasurementConfig:
     laser_prf: float = 10000.0          # Hz
     laser_energy: float = 0.28e-3       # J
     save_data: bool = True
-    save_formats: tuple[str, ...] = ("semi_raw", "avg")
     file_prefix: str = "data_spm"
     file_postfix: str = ""
     save_dir: str = r"C:\LIPA_Project\LIPA_Data"
@@ -113,7 +111,8 @@ class MeasurementConfig:
         return self.awg_waveform_duration
 
     @property
-    def num_semi_raw(self) -> int:
+    def n_stored(self) -> int:
+        """Number of stored traces per sequence (N_total / averaging_block_size)."""
         return self.number_of_ascans // self.averaging_block_size
 
     def sequence_pairs(self) -> list[tuple[float, float]]:
@@ -203,11 +202,6 @@ class MeasurementConfig:
                 f"must be >= record_duration ({self.record_duration:.3e} s)."
             )
 
-        valid_formats = {"raw", "semi_raw", "avg"}
-        unknown_formats = set(self.save_formats) - valid_formats
-        if unknown_formats:
-            raise ValueError(f"{label}: unknown save_formats {sorted(unknown_formats)}.")
-
 
 # Unit scale factors to base SI (m, s, Hz, J)
 _UNIT_SCALES: dict[str, float] = {
@@ -257,7 +251,6 @@ _FIELD_ALIASES: dict[str, str] = {
     "file_prefix": "file_prefix",
     "file_postfix": "file_postfix",
     "file_postfix_form": "file_postfix",
-    "save_formats": "save_formats",
 }
 
 
@@ -338,15 +331,6 @@ def parse_train_pattern(raw_value: str) -> list[int]:
     return [int(tok.strip()) for tok in tokens if tok.strip()]
 
 
-def parse_save_formats(raw_value: str) -> tuple[str, ...]:
-    """Parse save formats such as 'semi_raw/avg' or 'semi_raw|avg'."""
-    text = raw_value.strip()
-    if not text:
-        return ("semi_raw", "avg")
-    sep = "/" if "/" in text else ("|" if "|" in text else ",")
-    return tuple(tok.strip() for tok in text.split(sep) if tok.strip())
-
-
 def _detect_delimiter(sample_line: str) -> str:
     """Detect whether the CSV header uses ';' (European Excel) or ','."""
     if sample_line.count(";") >= sample_line.count(","):
@@ -404,8 +388,6 @@ def load_measurement_csv(
                 parsed[canonical] = parse_positions(cell, scale_to_m=scale)
             elif canonical == "train_pattern":
                 parsed[canonical] = parse_train_pattern(cell)
-            elif canonical == "save_formats":
-                parsed[canonical] = parse_save_formats(cell)
             elif canonical in ("number_of_ascans", "averaging_block_size", "laser_waveform"):
                 parsed[canonical] = int(round(float(cell)))
             elif canonical in ("measurement_id", "sample_material", "file_prefix", "file_postfix"):
@@ -465,7 +447,6 @@ def load_measurement_csv(
             laser_prf=parsed.get("laser_prf", hw.laser_prf),
             laser_energy=parsed.get("laser_energy", hw.laser_energy),
             save_data=hw.save_data,
-            save_formats=parsed.get("save_formats", hw.save_formats),
             file_prefix=parsed.get("file_prefix", hw.file_prefix),
             file_postfix=raw_postfix,
             save_dir=hw.save_dir,

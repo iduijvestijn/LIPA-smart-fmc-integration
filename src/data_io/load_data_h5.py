@@ -1,14 +1,21 @@
-"""Read LIPA-IO HDF5 measurement files (v1.0, v2.0, and v3.0) in base SI units.
+"""LipaDataset class and HDF5 loader for LIPA-IO v1.0, v2.0, and v3.0 files (SI units).
 
 Unit Convention (SI-by-default):
-- All physical values returned by `load_lipa_data` are in base SI units:
+- All physical values stored on `LipaDataset` are in base SI units:
   meters (m), seconds (s), Hertz (Hz), Joules (J), Volts (V), m/s.
-- Dictionary keys omit redundant unit suffixes (`time`, `positions`,
-  `abs_positions`, `awg_sample_rate`, `daq_sample_rate`, `laser_energy`, etc.).
-- Legacy v1.0 and v2.0 files (using mm, us, mJ, or MHz stored under *_hz) are
-  automatically converted to SI on read.
+- Ultrasonic waveforms are unified into a single 3D Data Cube `a_scans` of
+  shape `(n_sequences, n_stored, n_samples)` where `n_stored = number_of_ascans
+  // averaging_block_size`:
+    * Raw:            averaging_block_size == 1                -> n_stored == N_total
+    * Semi-raw:       1 < averaging_block_size < N_total       -> 1 < n_stored < N_total
+    * Fully averaged: averaging_block_size == N_total          -> n_stored == 1
+- Legacy v1.0, v2.0, and early v3.0 files (`a_scan_raw`, `a_scan_semi_raw`,
+  `a_scan_avg`, mm/us/mJ units) are automatically normalized into this layout.
 """
 
+from __future__ import annotations
+
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Union
 
@@ -50,10 +57,16 @@ def normalize_mtd_attrs(raw_attrs: Any) -> dict[str, Any]:
         "initial_offset_mm",
         "v_saw_m_s",
         "v_saw_mm_us",
+        "semi_raw_blocks",
     }
     for key, val in attrs.items():
         if key not in legacy_renames:
             normalized[key] = val
+
+    if "n_stored" in attrs:
+        normalized["n_stored"] = int(attrs["n_stored"])
+    elif "semi_raw_blocks" in attrs:
+        normalized["n_stored"] = int(attrs["semi_raw_blocks"])
 
     # Sample rates -> Hz
     if "awg_sample_rate" in attrs:
@@ -118,7 +131,7 @@ def read_time_axis(group: h5py.Group) -> np.ndarray:
 
 
 def read_stage_positions(spm_group: h5py.Group) -> np.ndarray | None:
-    """Read raw stage positions from SPM in meters (SI), or return None if absent."""
+    """Read raw RX stage positions from SPM in meters (SI), or return None if absent."""
     if "scan_positions" in spm_group:
         ds = spm_group["scan_positions"]
         scale = 1e-3 if _decode_attr(ds.attrs.get("units", "m")) == "mm" else 1.0
@@ -127,6 +140,15 @@ def read_stage_positions(spm_group: h5py.Group) -> np.ndarray | None:
         return np.asarray(spm_group["scan_positions_m"][:], dtype=float)
     if "scan_positions_mm" in spm_group:
         return np.asarray(spm_group["scan_positions_mm"][:], dtype=float) * 1e-3
+    return None
+
+
+def read_tx_positions(spm_group: h5py.Group) -> np.ndarray | None:
+    """Read TX stage positions from SPM in meters (SI), or return None if absent."""
+    if "tx_positions" in spm_group:
+        ds = spm_group["tx_positions"]
+        scale = 1e-3 if _decode_attr(ds.attrs.get("units", "m")) == "mm" else 1.0
+        return np.asarray(ds[:], dtype=float) * scale
     return None
 
 
@@ -146,140 +168,247 @@ def read_abs_positions(cspm_group: h5py.Group) -> np.ndarray:
     )
 
 
-def load_lipa_data(filepath: Union[str, Path]) -> dict[str, Any]:
-    """Read LIPA-IO HDF5 files (v1.0, v2.0, or v3.0) and return all quantities in SI units.
+def _read_unified_dc(dc_group: h5py.Group) -> np.ndarray:
+    """Read the DC group into a unified 3D array `(n_sequences, n_stored, n_samples)`."""
+    if "a_scans" in dc_group:
+        arr = np.asarray(dc_group["a_scans"][:])
+        return arr[:, np.newaxis, :] if arr.ndim == 2 else arr
 
-    Returned keys (all physical values in base SI: m, s, Hz, J, V, m/s):
-        time: 1D array of time samples (s).
-        positions: Primary 1D spatial coordinate array (m) — uses `abs_positions`
-            when raw stage positions are omitted (v3 derived CSPM files), otherwise
-            uses stage positions.
-        stage_positions: Raw stage positions (m), present for raw acquisition files.
-        abs_positions: Computed absolute positions (m), present when CSPM exists.
-        raw / semi_raw / avg: Voltage arrays (V), whichever cubes exist.
-        metadata: Normalized SI metadata dictionary.
-        Convenience top-level metadata keys (when present): material, laser_energy,
-            laser_prf, awg_sample_rate, daq_sample_rate, initial_offset, v_saw.
-    """
-    data: dict[str, Any] = {}
+    # Legacy fallback: prefer the least-averaged cube so no data is discarded
+    for key in ("a_scan_raw", "a_scan_semi_raw", "a_scan_avg"):
+        if key in dc_group:
+            arr = np.asarray(dc_group[key][:])
+            return arr[:, np.newaxis, :] if arr.ndim == 2 else arr
 
-    with h5py.File(str(filepath), "r") as h5f:
-        if "SPM" in h5f and "DC" in h5f:
-            # --- LIPA-IO v2.0 / v3.0 structure (MTD / SPM / DC / optional CSPM) ---
-            metadata = (
-                normalize_mtd_attrs(h5f["MTD"].attrs)
-                if "MTD" in h5f
-                else {"units_standard": "SI"}
+    raise KeyError(
+        f"No recognized A-scan dataset found in DC group (found: {list(dc_group.keys())})."
+    )
+
+
+@dataclass
+class LipaDataset:
+    """In-memory representation of a LIPA-IO HDF5 measurement (all quantities in SI)."""
+
+    time: np.ndarray                          # (n_samples,) in s
+    positions: np.ndarray                     # (n_sequences,) primary spatial axis in m
+    a_scans: np.ndarray                       # (n_sequences, n_stored, n_samples) in V
+    metadata: dict[str, Any]                  # normalized SI metadata attributes
+    stage_positions: np.ndarray | None = None # (n_sequences,) raw RX stage positions in m
+    tx_positions: np.ndarray | None = None    # (n_sequences,) TX stage positions in m
+    abs_positions: np.ndarray | None = None   # (n_sequences,) CSPM absolute positions in m
+    source_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        self.time = np.asarray(self.time, dtype=float)
+        self.positions = np.asarray(self.positions, dtype=float)
+        self.a_scans = np.asarray(self.a_scans)
+
+        if self.a_scans.ndim == 2:
+            self.a_scans = self.a_scans[:, np.newaxis, :]
+        if self.a_scans.ndim != 3:
+            raise ValueError(
+                f"a_scans must be 3D (n_sequences, n_stored, n_samples), got shape {self.a_scans.shape}."
             )
-            data["metadata"] = metadata
-            data["time"] = read_time_axis(h5f["SPM"])
+        if self.time.ndim != 1 or self.a_scans.shape[2] != self.time.size:
+            raise ValueError(
+                f"time length ({self.time.size}) does not match a_scans time axis ({self.a_scans.shape[2]})."
+            )
+        if self.positions.ndim != 1 or self.a_scans.shape[0] != self.positions.size:
+            raise ValueError(
+                f"positions length ({self.positions.size}) does not match a_scans sequences ({self.a_scans.shape[0]})."
+            )
 
-            stage_pos = read_stage_positions(h5f["SPM"])
-            if stage_pos is not None:
-                data["stage_positions"] = stage_pos
+    # --- Structural properties -----------------------------------------------
+    @property
+    def n_sequences(self) -> int:
+        return int(self.a_scans.shape[0])
 
-            if "CSPM" in h5f:
-                data["abs_positions"] = read_abs_positions(h5f["CSPM"])
+    @property
+    def n_stored(self) -> int:
+        return int(self.a_scans.shape[1])
 
-            if stage_pos is not None:
-                data["positions"] = stage_pos
-            elif "abs_positions" in data:
-                data["positions"] = data["abs_positions"]
-            else:
-                raise KeyError(
-                    f"Neither stage positions ('SPM/scan_positions*') nor computed "
-                    f"positions ('CSPM/absolute_positions*') found in {filepath}."
+    @property
+    def n_samples(self) -> int:
+        return int(self.a_scans.shape[2])
+
+    @property
+    def has_cspm(self) -> bool:
+        return self.abs_positions is not None
+
+    @property
+    def b_scan(self) -> np.ndarray:
+        """Averaged 2D B-scan `(n_sequences, n_samples)` in Volts."""
+        if self.n_stored == 1:
+            return np.asarray(self.a_scans[:, 0, :], dtype=float)
+        return np.mean(self.a_scans, axis=1, dtype=float)
+
+    # --- Physical axis properties (SI) ---------------------------------------
+    @property
+    def dt(self) -> float:
+        """Sampling interval in seconds."""
+        if self.time.size < 2:
+            raise ValueError("Cannot compute dt with fewer than 2 time samples.")
+        return float(self.time[1] - self.time[0])
+
+    @property
+    def fs(self) -> float:
+        """Sampling frequency in Hz."""
+        return 1.0 / self.dt
+
+    @property
+    def dx(self) -> float:
+        """Minimum positive spatial pitch in meters (falls back to 1e-3 m for 1 point)."""
+        coords = self.abs_positions if self.abs_positions is not None else self.positions
+        if coords.size < 2:
+            return 1e-3
+        diffs = np.diff(np.sort(np.unique(coords)))
+        positive = diffs[diffs > 0]
+        return float(np.min(positive)) if positive.size > 0 else 1e-3
+
+    # --- Convenience metadata properties (SI) --------------------------------
+    @property
+    def material(self) -> str:
+        return str(self.metadata.get("sample_material", "Unknown"))
+
+    @property
+    def daq_sample_rate(self) -> float | None:
+        val = self.metadata.get("daq_sample_rate")
+        return float(val) if val is not None else None
+
+    @property
+    def awg_sample_rate(self) -> float | None:
+        val = self.metadata.get("awg_sample_rate")
+        return float(val) if val is not None else None
+
+    @property
+    def laser_energy(self) -> float | None:
+        val = self.metadata.get("laser_energy")
+        return float(val) if val is not None else None
+
+    @property
+    def laser_prf(self) -> float | None:
+        val = self.metadata.get("laser_prf")
+        return float(val) if val is not None else None
+
+    @property
+    def initial_offset(self) -> float | None:
+        val = self.metadata.get("initial_offset")
+        return float(val) if val is not None else None
+
+    @property
+    def v_saw(self) -> float | None:
+        val = self.metadata.get("v_saw")
+        return float(val) if val is not None else None
+
+    @property
+    def number_of_ascans(self) -> int | None:
+        val = self.metadata.get("number_of_ascans", self.metadata.get("averages_per_position"))
+        return int(val) if val is not None else None
+
+    @property
+    def averaging_block_size(self) -> int | None:
+        val = self.metadata.get("averaging_block_size")
+        return int(val) if val is not None else None
+
+    # --- Constructor from HDF5 -----------------------------------------------
+    @classmethod
+    def from_h5(cls, filepath: Union[str, Path]) -> LipaDataset:
+        """Load a LIPA-IO HDF5 file (v1.0, v2.0, or v3.0) into a normalized SI LipaDataset."""
+        path = Path(filepath)
+
+        with h5py.File(str(path), "r") as h5f:
+            if "SPM" in h5f and "DC" in h5f:
+                metadata = (
+                    normalize_mtd_attrs(h5f["MTD"].attrs)
+                    if "MTD" in h5f
+                    else {"units_standard": "SI"}
+                )
+                time_axis = read_time_axis(h5f["SPM"])
+                stage_pos = read_stage_positions(h5f["SPM"])
+                tx_pos = read_tx_positions(h5f["SPM"])
+                abs_pos = read_abs_positions(h5f["CSPM"]) if "CSPM" in h5f else None
+
+                if stage_pos is not None:
+                    primary_pos = stage_pos
+                elif abs_pos is not None:
+                    primary_pos = abs_pos
+                else:
+                    raise KeyError(
+                        f"Neither stage positions nor CSPM absolute positions found in {path}."
+                    )
+
+                a_scans = _read_unified_dc(h5f["DC"])
+                return cls(
+                    time=time_axis,
+                    positions=primary_pos,
+                    a_scans=a_scans,
+                    metadata=metadata,
+                    stage_positions=stage_pos,
+                    tx_positions=tx_pos,
+                    abs_positions=abs_pos,
+                    source_path=path,
                 )
 
-            dc_group = h5f["DC"]
-            available_formats = list(dc_group.keys())
-            print(f"Available data cubes: {available_formats}")
-
-            if "a_scan_raw" in available_formats:
-                data["raw"] = np.asarray(dc_group["a_scan_raw"][:])
-            if "a_scan_semi_raw" in available_formats:
-                data["semi_raw"] = np.asarray(dc_group["a_scan_semi_raw"][:])
-            if "a_scan_avg" in available_formats:
-                data["avg"] = np.asarray(dc_group["a_scan_avg"][:])
-        else:
-            # --- LIPA-IO v1.0 structure (root attrs + Sequence_XXX groups) ---
+            # Legacy v1.0 schema (root attrs + Sequence_XXX groups)
             seq_keys = sorted(key for key in h5f.keys() if key.startswith("Sequence_"))
             if not seq_keys:
                 raise ValueError(
-                    f"Unrecognized HDF5 schema in {filepath}. Expected 'SPM'/'DC' or 'Sequence_*' groups."
+                    f"Unrecognized HDF5 schema in {path}. Expected 'SPM'/'DC' or 'Sequence_*' groups."
                 )
 
             metadata = normalize_mtd_attrs(h5f.attrs)
-            data["metadata"] = metadata
-            data["time"] = read_time_axis(h5f)
-
-            positions = []
-            raw_list = []
-            semi_raw_list = []
-            avg_list = []
+            time_axis = read_time_axis(h5f)
+            positions_list: list[float] = []
+            traces: list[np.ndarray] = []
 
             for seq_key in seq_keys:
                 seq_grp = h5f[seq_key]
                 if "stage_position" in seq_grp.attrs:
-                    positions.append(float(_decode_attr(seq_grp.attrs["stage_position"])))
+                    positions_list.append(float(_decode_attr(seq_grp.attrs["stage_position"])))
                 elif "stage_position_m" in seq_grp.attrs:
-                    positions.append(float(_decode_attr(seq_grp.attrs["stage_position_m"])))
+                    positions_list.append(float(_decode_attr(seq_grp.attrs["stage_position_m"])))
                 elif "stage_position_mm" in seq_grp.attrs:
-                    positions.append(float(_decode_attr(seq_grp.attrs["stage_position_mm"])) * 1e-3)
-                else:
-                    raise KeyError(
-                        f"Missing stage position attribute on {seq_key}."
+                    positions_list.append(
+                        float(_decode_attr(seq_grp.attrs["stage_position_mm"])) * 1e-3
                     )
+                else:
+                    raise KeyError(f"Missing stage position attribute on {seq_key}.")
 
-                if "a_scan_raw" in seq_grp:
-                    raw_list.append(np.asarray(seq_grp["a_scan_raw"][:]))
-                if "a_scan_semi_raw" in seq_grp:
-                    semi_raw_list.append(np.asarray(seq_grp["a_scan_semi_raw"][:]))
-                if "a_scan_avg" in seq_grp:
-                    avg_list.append(np.asarray(seq_grp["a_scan_avg"][:]))
+                for key in ("a_scans", "a_scan_raw", "a_scan_semi_raw", "a_scan_avg"):
+                    if key in seq_grp:
+                        arr = np.asarray(seq_grp[key][:])
+                        traces.append(arr[np.newaxis, :] if arr.ndim == 1 else arr)
+                        break
+                else:
+                    raise KeyError(f"No A-scan dataset found in {seq_key}.")
 
-            stage_pos = np.asarray(positions, dtype=float)
-            data["stage_positions"] = stage_pos
-            data["positions"] = stage_pos
-            if raw_list:
-                data["raw"] = np.stack(raw_list, axis=0)
-            if semi_raw_list:
-                data["semi_raw"] = np.stack(semi_raw_list, axis=0)
-            if avg_list:
-                data["avg"] = np.stack(avg_list, axis=0)
+            stage_pos = np.asarray(positions_list, dtype=float)
+            a_scans = np.stack(traces, axis=0)
+            return cls(
+                time=time_axis,
+                positions=stage_pos,
+                a_scans=a_scans,
+                metadata=metadata,
+                stage_positions=stage_pos,
+                source_path=path,
+            )
 
-        # Expose key SI metadata fields at the top level when present
-        if "sample_material" in metadata:
-            data["material"] = metadata["sample_material"]
-        for key in (
-            "laser_energy",
-            "laser_prf",
-            "awg_sample_rate",
-            "daq_sample_rate",
-            "initial_offset",
-            "v_saw",
-        ):
-            if key in metadata:
-                data[key] = metadata[key]
 
-    return data
+def load_lipa_data(filepath: Union[str, Path]) -> LipaDataset:
+    """Convenience wrapper around `LipaDataset.from_h5`."""
+    return LipaDataset.from_h5(filepath)
 
 
 # --- Example Usage ---
 if __name__ == "__main__":
     thesis_root = Path(__file__).resolve().parents[4]
-    sample_path = thesis_root / "data" / "LIPA_data" / "20261112" / "data_spm_20261112_142402_LIPAIO.h5"
-    dataset = load_lipa_data(sample_path)
-
-    trace = (
-        dataset["avg"][0, :]
-        if "avg" in dataset
-        else np.mean(dataset["semi_raw"][0, :, :], axis=0)
+    sample_path = (
+        thesis_root / "data" / "LIPA_data" / "20261112" / "data_spm_20261112_142402_LIPAIO.h5"
     )
-    material = dataset.get("material", "Unknown")
+    data = LipaDataset.from_h5(sample_path)
 
-    plt.plot(dataset["time"], trace)
-    plt.title(f"A-Scan at {dataset['positions'][0]:.6f} m ({material})")
+    plt.plot(data.time, data.b_scan[0])
+    plt.title(f"A-Scan at {data.positions[0]:.6f} m ({data.material})")
     plt.xlabel("Time (s)")
     plt.ylabel("Voltage (V)")
     plt.show()

@@ -63,7 +63,6 @@ TRAIN_PATTERN = [1]                                 # 1 = pulse, 0 = empty slot
 TRAIN_PERIOD = 10e-6                                # s (slot length)
 
 SAVE_DATA = True
-SAVE_FORMATS = ("semi_raw", "avg")                  # subset of ('raw', 'semi_raw', 'avg')
 FILE_PREFIX = "data_spm"
 FILE_POSTFIX = ""
 SAVE_DIR = r"C:\LIPA_Project\LIPA_Data"
@@ -101,7 +100,6 @@ HARDWARE_DEFAULTS = HardwareDefaults(
     laser_prf=LASER_PRF,
     laser_energy=LASER_ENERGY,
     save_data=SAVE_DATA,
-    save_formats=SAVE_FORMATS,
     file_prefix=FILE_PREFIX,
     save_dir=SAVE_DIR,
 )
@@ -164,7 +162,6 @@ def build_manual_measurement(hw: HardwareDefaults) -> MeasurementConfig:
         laser_prf=float(LASER_PRF),
         laser_energy=float(LASER_ENERGY),
         save_data=bool(SAVE_DATA),
-        save_formats=tuple(SAVE_FORMATS),
         file_prefix=FILE_PREFIX,
         file_postfix=FILE_POSTFIX,
         save_dir=SAVE_DIR,
@@ -269,19 +266,11 @@ def run_single_measurement(
 
     sequences = meas.sequence_pairs()
     num_sequences = len(sequences)
-    num_semi_raw = meas.num_semi_raw
+    n_stored = meas.n_stored
 
-    b_scan_avg = np.zeros((num_sequences, allocated_samples))
-    semi_raw_dataset = (
-        np.zeros((num_sequences, num_semi_raw, allocated_samples))
-        if "semi_raw" in meas.save_formats
-        else None
-    )
-    raw_dataset = (
-        np.zeros((num_sequences, meas.number_of_ascans, allocated_samples), dtype=np.float32)
-        if "raw" in meas.save_formats
-        else None
-    )
+    # Unified Data Cube: (n_sequences, n_stored, n_samples) in Volts (float32)
+    a_scans = np.zeros((num_sequences, n_stored, allocated_samples), dtype=np.float32)
+    b_scan_avg = np.zeros((num_sequences, allocated_samples), dtype=float)
 
     # Setup live plotting if requested
     fig_live, cax, line_live = None, None, None
@@ -345,22 +334,19 @@ def run_single_measurement(
                 segment_samples=allocated_samples,
             )
 
-            # 4. Software Averaging
+            # 4. Software Averaging -> unified (n_stored, n_samples) block array
             signal_ascans = time_data_array[DAQ_SIGNAL_IDX]
-
-            if raw_dataset is not None:
-                raw_dataset[seq_idx, :, :] = signal_ascans
-
-            if semi_raw_dataset is not None:
-                semi_raw_ascans = signal_ascans.reshape(
-                    num_semi_raw, meas.averaging_block_size, allocated_samples
-                ).mean(axis=1)
-                semi_raw_dataset[seq_idx, :, :] = semi_raw_ascans
-                a_scan_avg = semi_raw_ascans.mean(axis=0)
+            if meas.averaging_block_size == 1:
+                stored_ascans = signal_ascans
             else:
-                a_scan_avg = signal_ascans.mean(axis=0)
+                stored_ascans = signal_ascans.reshape(
+                    n_stored, meas.averaging_block_size, allocated_samples
+                ).mean(axis=1)
 
-            b_scan_avg[seq_idx, :] = a_scan_avg
+            a_scans[seq_idx] = stored_ascans
+            a_scan_avg = stored_ascans.mean(axis=0)
+
+            b_scan_avg[seq_idx] = a_scan_avg
             completed += 1
 
             # 5. Live Plot Update
@@ -395,9 +381,8 @@ def run_single_measurement(
         "time_axis": time_axis,
         "rx_positions": rx_seq_positions[:completed],
         "tx_positions": tx_seq_positions[:completed],
-        "avg": b_scan_avg[:completed],
-        "semi_raw": semi_raw_dataset[:completed] if semi_raw_dataset is not None else None,
-        "raw": raw_dataset[:completed] if raw_dataset is not None else None,
+        "a_scans": a_scans[:completed],
+        "b_scan": b_scan_avg[:completed],
     }
 
 
@@ -434,8 +419,8 @@ def save_lipa_v3_h5(meas: MeasurementConfig, result: dict[str, Any]) -> Path:
         mtd.attrs["number_of_ascans"] = int(meas.number_of_ascans)
         mtd.attrs["number_of_positions"] = int(result["completed"])
         mtd.attrs["averages_per_position"] = int(meas.number_of_ascans)
-        mtd.attrs["semi_raw_blocks"] = int(meas.num_semi_raw)
         mtd.attrs["averaging_block_size"] = int(meas.averaging_block_size)
+        mtd.attrs["n_stored"] = int(meas.n_stored)
         mtd.attrs["total_measurement_time"] = float(result["elapsed"])     # s
 
         # 2. SPM: Sequence Parameter Matrix
@@ -449,17 +434,10 @@ def save_lipa_v3_h5(meas: MeasurementConfig, result: dict[str, Any]) -> Path:
         time_ds = spm.create_dataset("time_axis", data=result["time_axis"])
         time_ds.attrs["units"] = "s"
 
-        # 3. DC: Data Cubes
+        # 3. DC: Unified Data Cube `(n_sequences, n_stored, n_samples)` in Volts
         dc = h5f.create_group("DC")
-        if "raw" in meas.save_formats and result["raw"] is not None:
-            raw_ds = dc.create_dataset("a_scan_raw", data=result["raw"])
-            raw_ds.attrs["units"] = "V"
-        if "semi_raw" in meas.save_formats and result["semi_raw"] is not None:
-            semi_ds = dc.create_dataset("a_scan_semi_raw", data=result["semi_raw"])
-            semi_ds.attrs["units"] = "V"
-        if "avg" in meas.save_formats:
-            avg_ds = dc.create_dataset("a_scan_avg", data=result["avg"])
-            avg_ds.attrs["units"] = "V"
+        a_scans_ds = dc.create_dataset("a_scans", data=result["a_scans"])
+        a_scans_ds.attrs["units"] = "V"
 
     print("Data saving complete.")
     return filepath
@@ -610,10 +588,10 @@ def main():
                     plot_final_bscan(
                         positions=result["rx_positions"],
                         time_axis=result["time_axis"],
-                        b_scan_avg=result["avg"],
+                        b_scan_avg=result["b_scan"],
                         daq_sample_rate=meas.daq_sample_rate,
                         title_prefix=f"Meas {meas.measurement_id} — ",
-                        fig_num=2 if len(measurements) > 1 else 2,
+                        fig_num=2,
                     )
                     any_plots_created = True
 
